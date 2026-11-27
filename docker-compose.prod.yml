@@ -1,0 +1,115 @@
+# Production stack:  docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#   scale workers:   ... up -d --scale worker=3
+# Differences from docker-compose.yml (dev): Redis broker (safe with many workers),
+# persistent MinIO, MongoDB, separate scheduler, healthchecks, restart policies,
+# nginx front door, API key auth.
+x-app: &app
+  image: entryguard:latest
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &app-env
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    MINIO_ENDPOINT: minio:9000
+    MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?set in .env.prod}
+    MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set in .env.prod}
+    MINIO_PUBLIC_URL_BASE: ${MINIO_PUBLIC_URL_BASE:-http://localhost:9000}
+    MONGO_URI: mongodb://mongo:27017
+    API_KEY: ${API_KEY:-}
+  volumes:
+    - entryguard_storage:/app/storage   # uploads, screenshots, logs: shared by api + workers
+  depends_on:
+    redis: {condition: service_healthy}
+    minio: {condition: service_healthy}
+    mongo: {condition: service_healthy}
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # NOTE: MinIO stopped publishing open-source builds; this is the last tag on Docker Hub.
+  # Swap for any S3-compatible store (or a managed S3) - only the MINIO_* values change.
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env.prod}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env.prod}
+    volumes: [minio_data:/data]
+    ports:
+      - "9000:9000"      # presigned screenshot links
+      - "127.0.0.1:9001:9001"   # admin console, local only
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes: [mongo_data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    <<: *app
+    build: .
+    environment:
+      <<: *app-env
+      NVR_SCHEDULER_ENABLED: "false"     # the scheduler container owns the nightly jobs
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # One video per worker (--pool=solo, each loads its own models, ~1-1.5 GB RAM).
+  worker:
+    <<: *app
+    command: celery -A backend.celery_app worker --loglevel=info --pool=solo
+    stop_grace_period: 2m
+
+  scheduler:      # run exactly ONE of these
+    <<: *app
+    command: python -m backend.scheduler_main
+
+  frontend:
+    image: entryguard:latest
+    restart: unless-stopped
+    command: streamlit run frontend/app.py --server.address 0.0.0.0 --server.port 8501
+    environment:
+      ENTRYGUARD_API_URL: http://api:8000
+      ENTRYGUARD_API_KEY: ${API_KEY:-}
+    depends_on:
+      api: {condition: service_healthy}
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+    depends_on: [api, frontend]
+
+volumes:
+  entryguard_storage:
+  redis_data:
+  minio_data:
+  mongo_data:

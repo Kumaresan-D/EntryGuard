@@ -4,7 +4,7 @@ Uses Ultralytics' bundled ByteTrack so the same person keeps the same ID
 across frames, which line-crossing counting depends on.
 """
 
-from backend.config import PERSON_CLASS_ID
+from backend.config import PERSON_CLASS_ID, TRACK_NMS_IOU
 
 
 class PersonTracker:
@@ -26,6 +26,7 @@ class PersonTracker:
             frame,
             classes=[PERSON_CLASS_ID],
             conf=self.detector.confidence_threshold,
+            iou=TRACK_NMS_IOU,
             persist=self._started,
             tracker="bytetrack.yaml",
             verbose=False,

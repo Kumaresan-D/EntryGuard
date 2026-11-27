@@ -1,0 +1,12 @@
+venv/
+.venv/
+.git/
+.vscode/
+storage/
+__pycache__/
+*.pyc
+.env
+*.pt
+*_openvino_model/
+# fine-tuned weights ship in the image
+!models/*.pt

@@ -25,15 +25,24 @@ in .env while debugging so you can watch it; if a step fails, use
 into the corresponding function below.
 """
 
+import os
 from datetime import date, timedelta
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from backend.config import NVR_CHANNEL_LABEL, NVR_HEADLESS, NVR_PASSWORD, NVR_ROWS_TO_DOWNLOAD, NVR_URL, NVR_USERNAME
+from backend.storage import nvr_videos_folder_for
+
+# After clicking "Download to PC", how long to keep the browser open waiting
+# for the NVR to hand the browser a file. Closing it right away would cancel a
+# browser-driven download before it starts.
+DOWNLOAD_START_WAIT_SECONDS = 60
 
 
 def target_date() -> str:
-    return (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    # NVR_TARGET_DATE=YYYY-MM-DD downloads that day instead of yesterday (needs the NVR to still hold it).
+    override = os.environ.get("NVR_TARGET_DATE", "").strip()
+    return override or (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def login(page: Page) -> None:
@@ -87,7 +96,13 @@ def set_search_date_range(page: Page, day: str) -> None:
     """Sets both the start and end date fields to the same day (a single
     full day's search window). See the module docstring's caveat about this
     being a best-effort approach against a 3rd-party date-picker widget."""
+    # NVR_START_TIME / NVR_END_TIME ("HH:MM:SS") narrow the window within the day.
+    times = {
+        "oSearchTime.startTime": os.environ.get("NVR_START_TIME", "").strip(),
+        "oSearchTime.endTime": os.environ.get("NVR_END_TIME", "").strip(),
+    }
     for dp_model in ("oSearchTime.startTime", "oSearchTime.endTime"):
+        value = f"{day} {times[dp_model]}" if times[dp_model] else day
         page.eval_on_selector(
             f"input[dp-model='{dp_model}']",
             """(el, value) => {
@@ -97,9 +112,18 @@ def set_search_date_range(page: Page, day: str) -> None:
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 el.dispatchEvent(new Event('blur', { bubbles: true }));
             }""",
-            day,
+            value,
         )
-
+        # The widget's own model only updates on real keyboard input, so type it too.
+        field = page.locator(f"input[dp-model='{dp_model}']")
+        field.click()
+        field.press("Control+A")
+        field.type(value, delay=30)
+        field.press("Enter")
+        page.keyboard.press("Escape")
+    page.wait_for_timeout(500)
+    # Close any date-picker popup so it cannot cover the Search button.
+    page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
 
 def search(page: Page) -> None:
     page.click("button.search-btn")
@@ -127,12 +151,17 @@ def start_download(page: Page) -> None:
 
 def main() -> None:
     if not (NVR_URL and NVR_USERNAME and NVR_PASSWORD):
-        raise SystemExit("Set NVR_URL, NVR_USERNAME, and NVR_PASSWORD (see .env.example) before running this.")
+        raise SystemExit("Set NVR_URL, NVR_USERNAME, and NVR_PASSWORD in .env before running this.")
 
     day = target_date()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=NVR_HEADLESS)
-        page = browser.new_page()
+        context = browser.new_context(accept_downloads=True)
+        downloads = []
+        # "download" is a page-level event, so hook the main page and any popup tab
+        # (the download UI may open in one).
+        context.on("page", lambda p: p.on("download", lambda d: downloads.append(d)))
+        page = context.new_page()
         page.on("dialog", lambda dialog: dialog.accept())  # auto-accept any "start download?" confirm popups
         try:
             login(page)
@@ -144,10 +173,24 @@ def main() -> None:
             search(download_page)
             select_top_rows(download_page, NVR_ROWS_TO_DOWNLOAD)
             start_download(download_page)
-            print(
-                f"Download started for {day}. The NVR saves files locally in the background "
-                f"(expect several hours) - run scripts/upload_downloaded_videos.py once they've finished."
-            )
+            download_page.wait_for_timeout(DOWNLOAD_START_WAIT_SECONDS * 1000)
+
+            if downloads:
+                folder = nvr_videos_folder_for(day)
+                folder.mkdir(parents=True, exist_ok=True)
+                for download in downloads:
+                    target = folder / download.suggested_filename
+                    print(f"Saving {download.suggested_filename} ...")
+                    download.save_as(target)  # blocks until the file is fully received
+                    print(f"  -> {target}")
+                print(f"Saved {len(downloads)} file(s) to {folder} - run scripts.upload_downloaded_videos next.")
+            else:
+                print(
+                    f"Clicked 'Download to PC' for {day}, but the browser received no file within "
+                    f"{DOWNLOAD_START_WAIT_SECONDS}s. The NVR may save via its own plugin/client instead "
+                    f"(expect files under your user profile, several hours) - check your user profile folder for a '{day}' folder; "
+                    f"if nothing appears, run with NVR_HEADLESS=false and watch what the page does after the click."
+                )
         finally:
             browser.close()
 

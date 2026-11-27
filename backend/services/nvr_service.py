@@ -9,11 +9,10 @@ at all, only on files already written to VIOLATIONS_DIR.
 """
 
 import json
-from pathlib import Path
 
 from backend.config import NVR_UPLOAD_LOG_FILENAME
 from backend.services.minio_service import list_violation_indexes
-from backend.storage import find_violation_screenshots
+from backend.storage import find_violation_screenshots, nvr_videos_folder_for
 from backend.config import NGROK_DOMAIN
 
 
@@ -30,7 +29,7 @@ def get_violation_images_for_date(date_str: str) -> list[dict]:
     index of what exists. source_video is the NVR video the screenshot was
     captured from, kept so a violation can be traced back to its footage.
     """
-    manifest_path = Path.home() / date_str / NVR_UPLOAD_LOG_FILENAME
+    manifest_path = nvr_videos_folder_for(date_str) / NVR_UPLOAD_LOG_FILENAME
     if not manifest_path.is_file():
         raise DateNotFoundError(f"No upload log found for {date_str} at {manifest_path}")
 
