@@ -32,6 +32,8 @@ from backend.config import (
     NVR_UPLOAD_LOG_FILENAME,
     NVR_ZONE,
 )
+from backend.core.video_time import parse_video_start
+from backend.storage import stage_nvr_downloads
 
 UPLOAD_TIMEOUT_SECONDS = 600
 
@@ -52,6 +54,9 @@ def upload_video(path: Path) -> str:
         "event_gap_seconds": DEFAULT_EVENT_GAP_SECONDS,
         "zone": ",".join(f"{coord}" for point in NVR_ZONE for coord in point),
     }
+    start = parse_video_start(path.name)
+    if start:
+        params["video_start"] = start.isoformat()
 
     with path.open("rb") as video_file:
         response = requests.post(
@@ -66,7 +71,7 @@ def upload_video(path: Path) -> str:
 
 def main() -> None:
     if not NVR_ZONE:
-        raise SystemExit("Set NVR_ZONE (see .env.example) before running this - the API requires a zone on every job.")
+        raise SystemExit("Set NVR_ZONE in .env before running this - the API requires a zone on every job.")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -76,9 +81,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    folder = Path.home() / args.date
-    if not folder.is_dir():
-        raise SystemExit(f"No download folder found at {folder}")
+    folder, skipped = stage_nvr_downloads(args.date, VIDEO_EXTENSIONS)
+    if skipped:
+        print(f"Could not move (probably still being written by the NVR): {', '.join(skipped)}")
 
     videos = find_video_files(folder)
     if not videos:

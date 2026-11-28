@@ -28,6 +28,18 @@ def draw_tracked_detections(frame, tracked_detections):
     return frame
 
 
+def draw_restricted_zone(frame, zone):
+    """Draws the restricted area in red with a label, in place."""
+    polygon = np.array([(int(x), int(y)) for x, y in zone], dtype=np.int32)
+    overlay = frame.copy()
+    cv2.fillPoly(overlay, [polygon], ZONE_VIOLATION_COLOR)
+    cv2.addWeighted(overlay, 0.25, frame, 0.75, 0, frame)
+    cv2.polylines(frame, [polygon], isClosed=True, color=ZONE_VIOLATION_COLOR, thickness=3)
+    cv2.putText(frame, "RESTRICTED", (int(polygon[:, 0].min()), max(int(polygon[:, 1].min()) - 10, 14)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.9, ZONE_VIOLATION_COLOR, 2)
+    return frame
+
+
 def draw_turnstile_zone(frame, zone, passage_count, violation_count, current_event_is_violation):
     """Draws the turnstile passage zone (a polygon over its vertices) and a
     running passages/violations overlay in place.

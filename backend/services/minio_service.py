@@ -14,6 +14,7 @@ back to the local-disk path. The minio package is imported lazily inside
 _client() for the same reason - the API and worker still start without it.
 """
 
+import logging
 import time
 from datetime import timedelta
 from functools import lru_cache
@@ -32,10 +33,10 @@ from backend.config import (
     MINIO_URL_EXPIRY_SECONDS,
 )
 
-# Objects are laid out one "folder" per job so list_violation_indexes can
-# list a single prefix: violations/<job_id>/<index>.jpg
-_OBJECT_PREFIX = "violations"
+logger = logging.getLogger(__name__)
 
+# Objects are laid out one "folder" per job and kind (see KINDS below) so
+# list_violation_indexes can list a single prefix.
 # Set when MinIO looks unreachable, so the rest of a request (and the next
 # minute of them) falls straight back to local disk instead of each call
 # paying the connect timeout over again.
@@ -47,8 +48,13 @@ def _mark_unreachable() -> None:
     _unreachable_until = time.monotonic() + MINIO_UNREACHABLE_COOLDOWN_SECONDS
 
 
-def object_name_for(job_id: str, index: int) -> str:
-    return f"{_OBJECT_PREFIX}/{job_id}/{index}.jpg"
+# Screenshot kinds -> object prefix: violations/<job>/<i>.jpg (camera-flagged),
+# passages/<job>/<i>.jpg (non-normal passages), restricted/<job>/<i>.jpg (restricted-area entries).
+KINDS = {"violations": "violations", "passages": "passages", "restricted": "restricted"}
+
+
+def object_name_for(job_id: str, index: int, kind: str = "violations") -> str:
+    return f"{KINDS[kind]}/{job_id}/{index}.jpg"
 
 
 @lru_cache(maxsize=1)
@@ -86,7 +92,7 @@ def _client():
         return _build_client()
     except Exception as exc:  # noqa: BLE001
         _mark_unreachable()
-        print(f"[minio] unreachable ({exc}) - falling back to local disk for {MINIO_UNREACHABLE_COOLDOWN_SECONDS:.0f}s")
+        logger.warning(f"[minio] unreachable ({exc}) - falling back to local disk for {MINIO_UNREACHABLE_COOLDOWN_SECONDS:.0f}s")
         return None
 
 
@@ -105,7 +111,7 @@ def _public(url: str) -> str:
     return f"{MINIO_PUBLIC_URL_BASE}{parts.path}?{parts.query}" if parts.query else f"{MINIO_PUBLIC_URL_BASE}{parts.path}"
 
 
-def upload_violation_screenshot(job_id: str, index: int, local_path: Path) -> bool:
+def upload_violation_screenshot(job_id: str, index: int, local_path: Path, kind: str = "violations") -> bool:
     """Mirrors one already-saved screenshot into MinIO. Best-effort: returns
     False (rather than raising) if MinIO is off or the put fails, so a storage
     hiccup can never kill an in-flight detection job."""
@@ -114,14 +120,27 @@ def upload_violation_screenshot(job_id: str, index: int, local_path: Path) -> bo
         return False
 
     try:
-        client.fput_object(MINIO_BUCKET, object_name_for(job_id, index), str(local_path), content_type="image/jpeg")
+        client.fput_object(MINIO_BUCKET, object_name_for(job_id, index, kind), str(local_path), content_type="image/jpeg")
         return True
     except Exception as exc:  # noqa: BLE001 - never propagate into the pipeline
-        print(f"[minio] upload failed for {job_id}_{index}.jpg: {exc}")
+        logger.warning(f"[minio] upload failed for {kind}/{job_id}/{index}.jpg: {exc}")
         return False
 
 
-def presigned_url(job_id: str, index: int) -> str | None:
+def delete_violation_screenshot(job_id: str, index: int, kind: str = "violations") -> bool:
+    """Removes one screenshot from MinIO. Best-effort, like the upload."""
+    client = _client()
+    if client is None:
+        return False
+    try:
+        client.remove_object(MINIO_BUCKET, object_name_for(job_id, index, kind))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[minio] delete failed for {job_id}_{index}.jpg: {exc}")
+        return False
+
+
+def presigned_url(job_id: str, index: int, kind: str = "violations") -> str | None:
     """A time-limited direct URL for one screenshot, or None if MinIO is
     off/unreachable or the object isn't there.
 
@@ -139,12 +158,12 @@ def presigned_url(job_id: str, index: int) -> str | None:
     try:
         url = client.presigned_get_object(
             MINIO_BUCKET,
-            object_name_for(job_id, index),
+            object_name_for(job_id, index, kind),
             expires=timedelta(seconds=MINIO_URL_EXPIRY_SECONDS),
         )
         return _public(url)
     except Exception as exc:  # noqa: BLE001
-        print(f"[minio] presign failed for {job_id}_{index}.jpg: {exc}")
+        logger.warning(f"[minio] presign failed for {job_id}_{index}.jpg: {exc}")
         return None
 
 
@@ -156,11 +175,11 @@ def list_violation_indexes(job_id: str) -> list[int]:
         return []
 
     try:
-        objects = client.list_objects(MINIO_BUCKET, prefix=f"{_OBJECT_PREFIX}/{job_id}/", recursive=True)
+        objects = client.list_objects(MINIO_BUCKET, prefix=f"{KINDS['violations']}/{job_id}/", recursive=True)
         return sorted(int(Path(obj.object_name).stem) for obj in objects)
     except Exception as exc:  # noqa: BLE001
         # Listing is the reachability probe nvr_service relies on, so a
         # failure here also opens the cooldown window.
         _mark_unreachable()
-        print(f"[minio] list failed for {job_id}: {exc}")
+        logger.warning(f"[minio] list failed for {job_id}: {exc}")
         return []

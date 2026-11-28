@@ -8,3 +8,9 @@ storage/
 *_log.txt
 scratch_test_*
 .env
+logs/
+
+# Fine-tuned weights shipped with the repo (everything else *.pt stays ignored)
+!models/
+!models/*.pt
+.env.prod

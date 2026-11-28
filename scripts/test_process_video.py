@@ -53,7 +53,7 @@ def wait_for_job(job_id: str) -> dict:
 
 def main() -> None:
     if not NVR_ZONE:
-        raise SystemExit("Set NVR_ZONE (see .env.example) before running this - the API requires a zone on every job.")
+        raise SystemExit("Set NVR_ZONE in .env before running this - the API requires a zone on every job.")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video_path", help="Path to the video file to process")

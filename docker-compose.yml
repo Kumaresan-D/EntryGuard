@@ -1,0 +1,49 @@
+# Same three processes run.bat starts, one container each. The Celery
+# filesystem broker/results and uploads live under storage/, so api and worker
+# must share the same volume.
+x-backend: &backend
+  image: entryguard:latest
+  env_file:
+    - path: .env
+      required: false
+  volumes:
+    - ./storage:/app/storage
+  environment:
+    # Overrides .env: inside the compose network MinIO is the "minio" service.
+    MINIO_ENDPOINT: minio:9000
+    # Presigned links are handed to callers outside Docker, who reach MinIO
+    # via the published port instead.
+    MINIO_PUBLIC_URL_BASE: http://localhost:9000
+  depends_on:
+    - minio
+
+services:
+  # S3-compatible store (moto): MinIO's open-source image is no longer
+  # published. In-memory, so stored screenshots are lost on restart - local
+  # copies in storage/violations are unaffected.
+  minio:
+    image: motoserver/moto:latest
+    command: ["-H", "0.0.0.0", "-p", "9000"]
+    ports:
+      - "9000:9000"
+
+  api:
+    <<: *backend
+    build: .
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: celery -A backend.celery_app worker --loglevel=info --pool=solo
+
+  frontend:
+    image: entryguard:latest
+    command: streamlit run frontend/app.py --server.address 0.0.0.0 --server.port 8501
+    environment:
+      ENTRYGUARD_API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api

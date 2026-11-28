@@ -8,8 +8,8 @@ broker) rather than the trigger task sleeping.
 """
 
 import json
+import logging
 from datetime import date, timedelta
-from pathlib import Path
 
 from backend.celery_app import celery_app
 from backend.config import (
@@ -19,7 +19,11 @@ from backend.config import (
     NVR_UPLOAD_LOG_FILENAME,
     NVR_ZONE,
 )
+from backend.core.video_time import parse_video_start
+from backend.storage import stage_nvr_downloads
 from backend.worker.tasks import process_video_task
+
+logger = logging.getLogger(__name__)
 
 # .dav/.264 are common proprietary NVR export containers; core/video_processor.py's
 # cv2.VideoCapture generally cannot open them directly - a resulting job
@@ -46,6 +50,7 @@ def run_nvr_download_task(self):
     from scripts.nvr_download import main as download_main
 
     target_date = _yesterday()
+    logger.info("NVR download started for %s", target_date)
 
     try:
         download_main()
@@ -55,6 +60,7 @@ def run_nvr_download_task(self):
         # handling (not the interpreter's exit machinery) takes over.
         raise RuntimeError(str(exc)) from exc
 
+    logger.info("NVR download triggered; upload of %s scheduled in %ss", target_date, NVR_UPLOAD_DELAY_SECONDS)
     collect_and_upload_task.apply_async(args=[target_date], countdown=NVR_UPLOAD_DELAY_SECONDS)
 
 
@@ -71,20 +77,30 @@ def collect_and_upload_task(self, target_date: str | None = None):
     (and therefore which violation screenshots) came from that date.
     """
     if not NVR_ZONE:
-        raise RuntimeError("NVR_ZONE must be set (see .env.example) before videos can be processed.")
+        raise RuntimeError("NVR_ZONE must be set in .env before videos can be processed.")
 
     target_date = target_date or _yesterday()
-    folder = Path.home() / target_date
-    if not folder.is_dir():
-        return {"folder": str(folder), "job_ids": [], "error": "folder not found"}
+    folder, skipped = stage_nvr_downloads(target_date, VIDEO_EXTENSIONS)
 
     videos = sorted(p for p in folder.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS)
-    log = {
-        video_path.name: process_video_task.apply_async(
-            args=[str(video_path), NVR_ZONE, DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_EVENT_GAP_SECONDS]
+    logger.info("NVR collect %s: %d video(s) found, %d skipped", target_date, len(videos), len(skipped))
+    if not videos:
+        return {"folder": str(folder), "job_ids": [], "skipped": skipped, "error": "no videos found"}
+    log = {}
+    for video_path in videos:
+        # The recording's start time (from its file name) lets the task line
+        # video seconds up with the attendance log; None if the name has none.
+        start = parse_video_start(video_path.name)
+        log[video_path.name] = process_video_task.apply_async(
+            args=[
+                str(video_path),
+                NVR_ZONE,
+                DEFAULT_CONFIDENCE_THRESHOLD,
+                DEFAULT_EVENT_GAP_SECONDS,
+                start.isoformat() if start else None,
+            ]
         ).id
-        for video_path in videos
-    }
+    logger.info("NVR collect %s: queued %d job(s): %s", target_date, len(log), log)
     (folder / NVR_UPLOAD_LOG_FILENAME).write_text(json.dumps(log, indent=2))
 
-    return {"folder": str(folder), "job_ids": list(log.values())}
+    return {"folder": str(folder), "job_ids": list(log.values()), "skipped": skipped}

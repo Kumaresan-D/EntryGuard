@@ -11,6 +11,10 @@ default instead.
     powershell -ExecutionPolicy Bypass -File scripts\setup_scheduled_tasks.ps1
     powershell -ExecutionPolicy Bypass -File scripts\setup_scheduled_tasks.ps1 -DownloadTime "20:00" -DelayHours 4
 
+Default is midnight: at 00:00 on the 19th, nvr_download targets "yesterday"
+(the whole of the 18th, 00:00 to 24:00), and the upload task runs -DelayHours
+later (04:00) against that same date folder.
+
 Re-run any time to change the times - it replaces existing tasks with the
 same names rather than duplicating them. Both tasks are registered to run
 only while you're logged in (no Windows account password is stored anywhere);
@@ -18,7 +22,7 @@ if you need them to run while logged off, open Task Scheduler and change a
 task's "Run whether user is logged on or not" setting yourself.
 #>
 param(
-    [string]$DownloadTime = "20:00",
+    [string]$DownloadTime = "00:00",
     [double]$DelayHours = 4
 )
 

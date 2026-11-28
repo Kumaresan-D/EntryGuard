@@ -13,3 +13,9 @@ openvino
 python-dotenv
 playwright
 minio
+apscheduler
+pymongo
+mediapipe
+easyocr
+redis
+anthropic
