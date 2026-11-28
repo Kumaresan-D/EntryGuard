@@ -20,6 +20,7 @@ from backend.config import (
     NVR_ZONE,
 )
 from backend.core.video_time import parse_video_start
+from backend.services.attendance_service import sync_checkins_for_date
 from backend.storage import stage_nvr_downloads
 from backend.worker.tasks import process_video_task
 
@@ -51,6 +52,8 @@ def run_nvr_download_task(self):
 
     target_date = _yesterday()
     logger.info("NVR download started for %s", target_date)
+    # Load that day's check-in/out records first, so they are in the database by the time the videos are judged.
+    sync_checkins_for_date(target_date)
 
     try:
         download_main()
@@ -80,6 +83,8 @@ def collect_and_upload_task(self, target_date: str | None = None):
         raise RuntimeError("NVR_ZONE must be set in .env before videos can be processed.")
 
     target_date = target_date or _yesterday()
+    # Pull again right before judging: swipes made after the download started (late punches) are included.
+    sync_checkins_for_date(target_date)
     folder, skipped = stage_nvr_downloads(target_date, VIDEO_EXTENSIONS)
 
     videos = sorted(p for p in folder.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS)

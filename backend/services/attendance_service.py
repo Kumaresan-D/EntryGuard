@@ -13,6 +13,7 @@ import csv
 import logging
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import requests
 
@@ -23,6 +24,8 @@ from backend.config import (
     ATTENDANCE_ENABLED,
     ATTENDANCE_STATIC_FILE,
     ATTENDANCE_TIME_FORMAT,
+    CHECKIN_API_KEY,
+    CHECKIN_API_URL,
     ATTENDANCE_USE_STATIC,
     MONGO_ATTENDANCE_COLLECTION,
     MONGO_DB,
@@ -127,6 +130,92 @@ def fetch_swipes(start: datetime, end: datetime) -> list[Swipe] | None:
 
     swipes = (swipe_from_document(d) for d in documents)
     return sorted((s for s in swipes if s is not None and start <= s.time <= end), key=lambda s: s.time)
+
+
+def _fetch_checkins(day: str) -> list[dict]:
+    """The ERP API's check-in/out records for one day (YYYY-MM-DD)."""
+    response = requests.post(
+        CHECKIN_API_URL,
+        headers={"ngrok-skip-browser-warning": "true"},
+        data={"secret_key": CHECKIN_API_KEY, "from_date": day, "to_date": day},
+        timeout=90,
+    )
+    response.raise_for_status()
+    records = response.json().get("message")
+    return records if isinstance(records, list) else []
+
+
+def sync_checkins_for_date(day: str) -> dict:
+    """Loads one day's check-in/out records from the ERP API and stores them: in MongoDB when
+    MONGO_URI is set (upsert on employee + time + device_id, so re-running never duplicates),
+    otherwise appended to the static TSV file (skipping rows already there). Never raises -
+    a failed sync must not stop the video download; returns {"fetched", "stored", "error"}."""
+    result = {"day": day, "fetched": 0, "stored": 0, "error": None}
+    if not (CHECKIN_API_URL and CHECKIN_API_KEY):
+        result["error"] = "CHECKIN_API_URL / CHECKIN_API_KEY not set"
+        return result
+    try:
+        records = _fetch_checkins(day)
+        result["fetched"] = len(records)
+        rows = []
+        for record in records:
+            when = parse_log_time(record.get("time"))
+            log_type = str(record.get("log_type", "")).strip().lower()
+            if when is None or log_type not in ("in", "out"):
+                continue
+            rows.append(
+                {
+                    "employee": record.get("employee"),
+                    "time": when,
+                    "device_id": str(record.get("device_id") or ""),
+                    "employee_name": record.get("employee_name"),
+                    "log_type": log_type,
+                }
+            )
+        if MONGO_URI:
+            from pymongo import UpdateOne
+
+            operations = [
+                UpdateOne(
+                    {"employee": r["employee"], "time": r["time"], "device_id": r["device_id"] or None},
+                    {"$set": {"employee_name": r["employee_name"], "log_type": r["log_type"]}},
+                    upsert=True,
+                )
+                for r in rows
+            ]
+            if operations:
+                _collection().bulk_write(operations, ordered=False)
+            result["stored"] = len(operations)
+        elif ATTENDANCE_STATIC_FILE:
+            result["stored"] = _append_to_static_file(rows)
+    except Exception as exc:  # network, ngrok down, bad key, Mongo unreachable...
+        logger.exception("Check-in sync for %s failed", day)
+        result["error"] = str(exc)
+    logger.info("Check-in sync %s: %s", day, result)
+    return result
+
+
+def _append_to_static_file(rows: list[dict]) -> int:
+    """Appends rows not already in the static TSV (same employee + time + device). Returns how many were added."""
+    path = Path(ATTENDANCE_STATIC_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing, has_header = set(), False
+    if path.is_file():
+        with open(path, encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle, delimiter="\t"):
+                has_header = True
+                when = parse_log_time(row.get("Time"))
+                existing.add((row.get("Employee"), when, (row.get("Device ID") or "").strip()))
+    new = [r for r in rows if (r["employee"], r["time"], r["device_id"]) not in existing]
+    with open(path, "a", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        if not has_header:
+            writer.writerow(["Employee", "Time", "Device ID", "Log Type", "Employee Name"])
+        for r in new:
+            writer.writerow(
+                [r["employee"], r["time"].strftime(ATTENDANCE_TIME_FORMAT), r["device_id"], r["log_type"].upper(), r["employee_name"]]
+            )
+    return len(new)
 
 
 def sync_from_api() -> int:
