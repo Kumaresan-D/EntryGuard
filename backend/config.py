@@ -43,7 +43,7 @@ ZONE_POINT_COUNT = 4
 # image coordinates (x grows right, y grows down): "0,1" = walking down the
 # frame is check-in, "-1,0" = walking left. Unset = direction unknown, and
 # detection behaves exactly as before (any 2+ people in one event is a violation).
-_ENTRY_DIRECTION_RAW = os.environ.get("ENTRY_DIRECTION", "").strip()
+_ENTRY_DIRECTION_RAW = os.environ.get("ENTRY_DIRECTION", "0,1").strip()
 ENTRY_DIRECTION = None
 if _ENTRY_DIRECTION_RAW:
     _dx, _dy = (float(v) for v in _ENTRY_DIRECTION_RAW.split(","))
@@ -294,17 +294,17 @@ VIDEO_CLOCK_SAMPLE_SECONDS = (0.0, 2.0, 4.0, 6.0, 8.0)  # where in the video the
 # SCANNER_ROI is "x1,y1,x2,y2" in video pixels; HAND_MODEL_PATH is a trained
 # Ultralytics classification model (scripts/train_hand_classifier.py) whose
 # classes include HAND_TOUCH_CLASS. Either unset = hand branch off.
-_SCANNER_ROI_RAW = os.environ.get("SCANNER_ROI", "").strip()
+_SCANNER_ROI_RAW = os.environ.get("SCANNER_ROI", "815,325,890,445").strip()
 # One reader per entry/exit side: separate several areas with ";" ("x1,y1,x2,y2;x1,y1,x2,y2").
 SCANNER_ROIS = tuple(
     tuple(int(float(v)) for v in part.split(",")) for part in _SCANNER_ROI_RAW.split(";") if part.strip()
 )
 SCANNER_ROI = SCANNER_ROIS[0] if SCANNER_ROIS else None  # first area (used by the training-data scripts)
-HAND_MODEL_PATH = os.environ.get("HAND_MODEL_PATH", "").strip()
+HAND_MODEL_PATH = os.environ.get("HAND_MODEL_PATH", "models/hand_classifier.pt").strip()
 # The classifier looks at this fixed area (video pixels), the same one it was
 # trained on - the reader plus the red card pad and a margin - not at SCANNER_ROI.
 # Empty = use SCANNER_ROI itself.
-_HAND_CLASSIFIER_CROP_RAW = os.environ.get("HAND_CLASSIFIER_CROP", "").strip()
+_HAND_CLASSIFIER_CROP_RAW = os.environ.get("HAND_CLASSIFIER_CROP", "775,285,920,445").strip()
 HAND_CLASSIFIER_CROP = (
     tuple(int(float(v)) for v in _HAND_CLASSIFIER_CROP_RAW.split(",")) if _HAND_CLASSIFIER_CROP_RAW else None
 )
@@ -316,7 +316,7 @@ HAND_MIN_FRAMES = int(os.environ.get("HAND_MIN_FRAMES", "3"))
 # training needed - the default) or "classifier" (the trained touching /
 # not-touching model at HAND_MODEL_PATH). Setting SCANNER_ROI is what turns the
 # branch on; "classifier" additionally needs HAND_MODEL_PATH.
-HAND_BACKEND = os.environ.get("HAND_BACKEND", "mediapipe").strip().lower()
+HAND_BACKEND = os.environ.get("HAND_BACKEND", "classifier").strip().lower()
 # "yolo": a YOLO26 hand detector (HAND_MODEL_PATH, trained with
 # scripts/train_hand_detector.py); a hand counts as at the scanner when its box
 # overlaps SCANNER_ROI. HAND_YOLO_CLASS is the class name (empty = any class).
@@ -329,7 +329,7 @@ HAND_LANDMARKER_URL = os.environ.get(
 HAND_DETECTION_CONFIDENCE = float(os.environ.get("HAND_DETECTION_CONFIDENCE", "0.5"))
 # MediaPipe looks for hands in the scanner area grown by this many pixels, so
 # a hand is seen approaching before it reaches the scanner itself.
-HAND_SEARCH_MARGIN_PIXELS = int(os.environ.get("HAND_SEARCH_MARGIN_PIXELS", "60"))
+HAND_SEARCH_MARGIN_PIXELS = int(os.environ.get("HAND_SEARCH_MARGIN_PIXELS", "80"))
 HAND_ENABLED = bool(SCANNER_ROI) and (HAND_BACKEND == "mediapipe" or bool(HAND_MODEL_PATH))
 # "yolo" and "classifier" both need HAND_MODEL_PATH; only "mediapipe" runs without it.
 
