@@ -101,7 +101,10 @@ def _static_swipes(start: datetime, end: datetime) -> list[Swipe] | None:
         )
         for row in rows
     )
-    return sorted((s for s in swipes if s is not None and start <= s.time <= end), key=lambda s: s.time)
+    return sorted(
+        (s for s in swipes if s is not None and start <= s.time <= end and (not ATTENDANCE_DEVICE_IDS or s.device_id in ATTENDANCE_DEVICE_IDS)),
+        key=lambda s: s.time,
+    )
 
 
 def fetch_swipes(start: datetime, end: datetime) -> list[Swipe] | None:

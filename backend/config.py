@@ -73,6 +73,10 @@ if _RESTRICTED_ZONE_RAW:
 RESTRICTED_MIN_CROSSING_PIXELS = float(os.environ.get("RESTRICTED_MIN_CROSSING_PIXELS", "60"))
 # ...and must do so within this many seconds (a walking pace); standing/lingering never counts.
 # A crossing must happen within this long of stepping into the zone; staying longer = loitering.
+# A crossing must cover this fraction of the area's longest span, in a line at least this straight
+# (net distance / distance actually walked). Standing in the area never does.
+RESTRICTED_TRAVERSE_FRACTION = float(os.environ.get("RESTRICTED_TRAVERSE_FRACTION", "0.5"))
+RESTRICTED_MIN_STRAIGHTNESS = float(os.environ.get("RESTRICTED_MIN_STRAIGHTNESS", "0.6"))
 RESTRICTED_MAX_DWELL_SECONDS = float(os.environ.get("RESTRICTED_MAX_DWELL_SECONDS", "5.0"))
 RESTRICTED_CROSSING_WINDOW_SECONDS = float(os.environ.get("RESTRICTED_CROSSING_WINDOW_SECONDS", "2.0"))
 # Optional "dx,dy" = the way people go through the glass door in the image (e.g. "0,1" =
@@ -103,6 +107,10 @@ FRAME_SKIP = 2
 # the weaker of two overlapping boxes (default IoU 0.7), so one of them vanishes.
 # A higher value keeps both. Raise toward 0.9 if people are still merged, lower it
 # if one person starts getting two boxes.
+# A weak box (confidence below the max) overlapping a stronger one by at least this IoU is a duplicate
+# of the same person and is dropped.
+DUPLICATE_BOX_IOU = float(os.environ.get("DUPLICATE_BOX_IOU", "0.6"))
+DUPLICATE_BOX_MAX_CONFIDENCE = float(os.environ.get("DUPLICATE_BOX_MAX_CONFIDENCE", "0.6"))
 TRACK_NMS_IOU = float(os.environ.get("TRACK_NMS_IOU", "0.85"))
 # A person's box is about 0.35-0.55 wide per unit of height. A box wider than this
 # (width/height) in the zone is two people YOLO could not separate, and counts as two.
@@ -245,7 +253,7 @@ ATTENDANCE_TIME_FORMAT = "%d-%m-%Y %H:%M:%S"
 
 # Only swipes from these device_ids count for this camera's turnstile (comma
 # separated). Empty = every device in the collection.
-ATTENDANCE_DEVICE_IDS = tuple(v.strip() for v in os.environ.get("ATTENDANCE_DEVICE_IDS", "").split(",") if v.strip())
+ATTENDANCE_DEVICE_IDS = tuple(v.strip() for v in os.environ.get("ATTENDANCE_DEVICE_IDS", "10,11").split(",") if v.strip())
 
 # Optional: pull from the external attendance API into MongoDB on a schedule
 # (backend/scheduler.py). Needs MONGO_URI too; both unset = no sync job.

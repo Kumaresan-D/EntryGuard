@@ -22,6 +22,8 @@ from backend.config import (
     RESTRICTED_CROSSING_WINDOW_SECONDS,
     RESTRICTED_MAX_DWELL_SECONDS,
     RESTRICTED_MIN_CROSSING_PIXELS,
+    RESTRICTED_MIN_STRAIGHTNESS,
+    RESTRICTED_TRAVERSE_FRACTION,
 )
 from backend.core.tailgate_detector import _point_in_polygon
 
@@ -40,6 +42,10 @@ class RestrictedZoneMonitor:
         self.min_crossing_distance = min_crossing_distance
         self.window_seconds = window_seconds
         self.cross_direction = cross_direction  # unit (dx, dy) in image coordinates, or None
+        # A crossing must cover this much of the area's longest span (corner to corner).
+        corners = list(zone)
+        span = max(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for a in corners for b in corners)
+        self.traverse_distance = max(min_crossing_distance, RESTRICTED_TRAVERSE_FRACTION * span)
         self.entries = []  # {"track_id", "time", "confidence"} - one per person, when they crossed
         self._seen_track_ids = set()
         self.max_dwell = RESTRICTED_MAX_DWELL_SECONDS
@@ -63,7 +69,15 @@ class RestrictedZoneMonitor:
         (x0, y0, t0), (x1, y1, t1) = visit["entry"], visit["last"]
         elapsed = max(t1 - t0, 1e-6)
         distance = self._moved((x0, y0), (x1, y1))
-        if distance < self.min_crossing_distance or distance / elapsed < self.min_crossing_distance / self.window_seconds:
+        # Walking THROUGH the area = getting from one side of it to the other, in a fairly straight
+        # line, at a walking pace. Standing in it (even shifting about, or with a jittery box) fails
+        # the span test; pacing back and forth fails the straightness test.
+        straight = (((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5) / max(visit["path"], 1e-6)
+        if (
+            distance < self.traverse_distance
+            or straight < RESTRICTED_MIN_STRAIGHTNESS
+            or distance / elapsed < self.min_crossing_distance / self.window_seconds
+        ):
             return None
         self._seen_track_ids.add(track_id)
         entry = {"track_id": int(track_id), "time": time_seconds, "confidence": float(visit["conf"])}
@@ -85,7 +99,9 @@ class RestrictedZoneMonitor:
                     new_entries.append(entry)
                 self._entered.pop(track_id, None)
                 continue
-            visit = self._visit.setdefault(track_id, {"entry": (*point, time_seconds)})
+            visit = self._visit.setdefault(track_id, {"entry": (*point, time_seconds), "path": 0.0})
+            if "last" in visit:
+                visit["path"] += ((point[0] - visit["last"][0]) ** 2 + (point[1] - visit["last"][1]) ** 2) ** 0.5
             visit.update(last=(*point, time_seconds), seen=time_seconds, conf=confidence)
             entered = self._entered.setdefault(track_id, time_seconds)
             if time_seconds - entered > self.max_dwell:

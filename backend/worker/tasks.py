@@ -277,6 +277,11 @@ def attendance_check_task(self, passages: list, video_start: str, video_seconds:
     _prune_passage_screenshots(self.request.id.removesuffix("-attendance"), judged)
     violations = violations_from(judged)
     restricted = check_restricted_entries(restricted_entries or [], start_dt, swipes)
+    # A check-in/out recorded right around the entry matches it: not flagged.
+    cleared = [e for e in restricted if e.get("attendance") == "swipe_nearby"]
+    restricted = [e for e in restricted if e.get("attendance") != "swipe_nearby"]
+    if cleared:
+        logger.info("attendance check: %d restricted-area entries matched a check-in/out, not flagged", len(cleared))
     reconciliation = reconcile(judged, swipes)
     logger.info("attendance check: people vs swipes %s", reconciliation)
     return {
