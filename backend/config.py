@@ -75,8 +75,8 @@ RESTRICTED_MIN_CROSSING_PIXELS = float(os.environ.get("RESTRICTED_MIN_CROSSING_P
 # A crossing must happen within this long of stepping into the zone; staying longer = loitering.
 # A crossing must cover this fraction of the area's longest span, in a line at least this straight
 # (net distance / distance actually walked). Standing in the area never does.
-RESTRICTED_TRAVERSE_FRACTION = float(os.environ.get("RESTRICTED_TRAVERSE_FRACTION", "0.5"))
-RESTRICTED_MIN_STRAIGHTNESS = float(os.environ.get("RESTRICTED_MIN_STRAIGHTNESS", "0.6"))
+RESTRICTED_TRAVERSE_FRACTION = float(os.environ.get("RESTRICTED_TRAVERSE_FRACTION", "0.25"))
+RESTRICTED_MIN_STRAIGHTNESS = float(os.environ.get("RESTRICTED_MIN_STRAIGHTNESS", "0.45"))
 RESTRICTED_MAX_DWELL_SECONDS = float(os.environ.get("RESTRICTED_MAX_DWELL_SECONDS", "5.0"))
 RESTRICTED_CROSSING_WINDOW_SECONDS = float(os.environ.get("RESTRICTED_CROSSING_WINDOW_SECONDS", "2.0"))
 # Optional "dx,dy" = the way people go through the glass door in the image (e.g. "0,1" =
