@@ -14,3 +14,6 @@ logs/
 !models/
 !models/*.pt
 .env.prod
+
+# Real attendance records stay local (employee names/IDs); copy static_attendance.tsv into backend/data/
+backend/data/*.tsv
