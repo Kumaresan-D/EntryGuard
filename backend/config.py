@@ -259,6 +259,11 @@ ATTENDANCE_DEVICE_IDS = tuple(v.strip() for v in os.environ.get("ATTENDANCE_DEVI
 # (backend/scheduler.py). Needs MONGO_URI too; both unset = no sync job.
 ATTENDANCE_API_URL = os.environ.get("ATTENDANCE_API_URL", "").strip()
 ATTENDANCE_API_TOKEN = os.environ.get("ATTENDANCE_API_TOKEN", "").strip()
+# ERP check-in/out API: POST with secret_key + from_date/to_date (YYYY-MM-DD), answers {"message": [records]}.
+# The key is a secret: keep it in .env only. Used by services.attendance_service.sync_checkins_for_date,
+# which the NVR download task calls for the day it is about to download.
+CHECKIN_API_URL = os.environ.get("CHECKIN_API_URL", "").strip()
+CHECKIN_API_KEY = os.environ.get("CHECKIN_API_KEY", "").strip()
 ATTENDANCE_SYNC_MINUTES = int(os.environ.get("ATTENDANCE_SYNC_MINUTES", "15"))
 
 # A swipe belongs to a passage if it happened within this long before the
