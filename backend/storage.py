@@ -37,7 +37,8 @@ def stage_nvr_downloads(date_str: str, extensions: set[str]) -> tuple[Path, list
 
     skipped = []
     source = NVR_DOWNLOAD_SOURCE_DIR / date_str
-    if source.is_dir():
+    # NVR saving straight into the dedicated folder (same path): nothing to move.
+    if source.is_dir() and source.resolve() != dest.resolve():
         for path in sorted(source.iterdir()):
             if path.suffix.lower() not in extensions:
                 continue
