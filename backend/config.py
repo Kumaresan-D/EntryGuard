@@ -201,7 +201,13 @@ NVR_HEADLESS = os.environ.get("NVR_HEADLESS", "true").strip().lower() != "false"
 # "x1,y1,x2,y2,...,xN,yN" - pick these once via the Streamlit app's zone
 # picker against a frame from this camera. If unset,
 # scripts/upload_downloaded_videos.py refuses to run (a zone is required).
-_NVR_ZONE_RAW = os.environ.get("NVR_ZONE")
+# Falls back to ENTRYGUARD_DEFAULT_ZONE, then to this camera's turnstile zone, so scheduled
+# NVR runs never stop for a missing zone. Set NVR_ZONE to override.
+_NVR_ZONE_RAW = (
+    os.environ.get("NVR_ZONE")
+    or os.environ.get("ENTRYGUARD_DEFAULT_ZONE")
+    or "628,539,817,556,833,706,633,728"
+)
 NVR_ZONE = None
 if _NVR_ZONE_RAW:
     _zone_coords = [float(v) for v in _NVR_ZONE_RAW.split(",")]
