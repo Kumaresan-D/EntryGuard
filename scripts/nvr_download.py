@@ -116,11 +116,14 @@ def set_search_date_range(page: Page, day: str) -> None:
         )
         # The widget's own model only updates on real keyboard input, so type it too.
         field = page.locator(f"input[dp-model='{dp_model}']")
-        field.click()
+        field.click(force=True)
         field.press("Control+A")
         field.type(value, delay=30)
         field.press("Enter")
         page.keyboard.press("Escape")
+        # The picker popup stays open and covers the next field (it blocked the end-date click
+        # with "<th>Tu</th> intercepts pointer events"), so remove it before moving on.
+        page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
     page.wait_for_timeout(500)
     # Close any date-picker popup so it cannot cover the Search button.
     page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
