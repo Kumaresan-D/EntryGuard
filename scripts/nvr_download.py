@@ -132,10 +132,8 @@ def set_search_date_range(page: Page, day: str) -> None:
         field.press("Control+A")
         field.type(value, delay=30)
         field.press("Enter")
-        # The picker has its own OK/Confirm button; the date is only committed when it is pressed.
-        confirm = page.locator(".layui-laydate .laydate-btns-confirm")
-        if confirm.count() and confirm.first.is_visible():
-            confirm.first.click(force=True)
+        # Do NOT press the picker's OK/Confirm button: it commits the picker's own highlighted
+        # day (today), overwriting the typed date - that downloaded the wrong day.
         page.keyboard.press("Escape")
         # The picker popup stays open and covers the next field (it blocked the end-date click
         # with "<th>Tu</th> intercepts pointer events"), so remove it before moving on.
@@ -146,11 +144,30 @@ def set_search_date_range(page: Page, day: str) -> None:
     shown = {m: page.input_value(f"input[dp-model='{m}']") for m in times}
     print(f"Search dates set to: {shown}")
     if any(day not in v for v in shown.values()):
-        print(f"WARNING: a date field does not show {day} - the search may be for the wrong day.")
+        # Put the wanted date back (no clicks, so the picker cannot change it) and check again.
+        for m in times:
+            page.eval_on_selector(
+                f"input[dp-model='{m}']",
+                """(el, value) => {
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                    setter.call(el, value);
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }""",
+                f"{day} {times[m]}" if times[m] else day,
+            )
+        shown = {m: page.input_value(f"input[dp-model='{m}']") for m in times}
+        print(f"Search dates after correction: {shown}")
+        if any(day not in v for v in shown.values()):
+            # Never download a different day's footage than the one the check-ins were synced for.
+            raise RuntimeError(f"The NVR date fields show {shown}, not {day}; aborting instead of downloading the wrong day.")
 
 def search(page: Page) -> None:
     page.click("button.search-btn")
     page.wait_for_selector(".table-body .table-row")
+    rows = page.locator(".table-body .table-row:visible")
+    for i in range(min(2, rows.count())):
+        print(f"Result row {i + 1}: {' '.join(rows.nth(i).inner_text().split())}")
 
 
 def select_top_rows(page: Page, count: int) -> None:
