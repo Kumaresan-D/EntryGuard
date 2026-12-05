@@ -26,11 +26,23 @@ into the corresponding function below.
 """
 
 import os
+import time
 from datetime import date, timedelta
+from pathlib import Path
 
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
-from backend.config import NVR_CHANNEL_LABEL, NVR_HEADLESS, NVR_PASSWORD, NVR_ROWS_TO_DOWNLOAD, NVR_URL, NVR_USERNAME
+from backend.config import (
+    NVR_CHANNEL_LABEL,
+    NVR_DOWNLOAD_IDLE_SECONDS,
+    NVR_DOWNLOAD_MAX_WAIT_MINUTES,
+    NVR_DOWNLOAD_SOURCE_DIR,
+    NVR_HEADLESS,
+    NVR_PASSWORD,
+    NVR_ROWS_TO_DOWNLOAD,
+    NVR_URL,
+    NVR_USERNAME,
+)
 from backend.storage import nvr_videos_folder_for
 
 # After clicking "Download to PC", how long to keep the browser open waiting
@@ -160,7 +172,46 @@ def start_download(page: Page) -> None:
     button.click(force=True)
 
 
-def main() -> None:
+def wait_for_plugin_download(day: str) -> bool:
+    """Keeps the browser open while the NVR's plugin saves the files. Closing the page cancels
+    that download, so wait until a video exists, no .part file is left and nothing has grown for
+    NVR_DOWNLOAD_IDLE_SECONDS - or NVR_DOWNLOAD_MAX_WAIT_MINUTES pass. Returns True when finished."""
+    folders = {Path(NVR_DOWNLOAD_SOURCE_DIR) / day, nvr_videos_folder_for(day)}
+
+    def snapshot() -> dict:
+        files = {}
+        for folder in folders:
+            if folder.is_dir():
+                for path in folder.iterdir():
+                    if path.is_file() and path.suffix.lower() not in (".json",):
+                        files[str(path)] = path.stat().st_size
+        return files
+
+    deadline = time.time() + NVR_DOWNLOAD_MAX_WAIT_MINUTES * 60
+    last, last_change = snapshot(), time.time()
+    print(f"Waiting for the NVR plugin to save files into {', '.join(map(str, folders))} ...")
+    while time.time() < deadline:
+        time.sleep(10)
+        now = snapshot()
+        if now != last:
+            last, last_change = now, time.time()
+            print(f"  {len(now)} file(s), {sum(now.values()) / 1e6:.0f} MB so far")
+            continue
+        has_video = any(not name.lower().endswith(".part") for name in now)
+        has_part = any(name.lower().endswith(".part") for name in now)
+        idle = time.time() - last_change
+        if has_video and not has_part and idle >= NVR_DOWNLOAD_IDLE_SECONDS:
+            print(f"Download finished: {len(now)} file(s).")
+            return True
+        if not now and idle >= 180:
+            print("No file appeared after 3 minutes - the NVR did not start saving.")
+            return False
+    print(f"Gave up waiting after {NVR_DOWNLOAD_MAX_WAIT_MINUTES} minutes; the download may still be partial.")
+    return False
+
+
+def main() -> bool:
+    """Returns True when the files were fully saved before the browser closed."""
     if not (NVR_URL and NVR_USERNAME and NVR_PASSWORD):
         raise SystemExit("Set NVR_URL, NVR_USERNAME, and NVR_PASSWORD in .env before running this.")
 
@@ -195,6 +246,7 @@ def main() -> None:
                     download.save_as(target)  # blocks until the file is fully received
                     print(f"  -> {target}")
                 print(f"Saved {len(downloads)} file(s) to {folder} - run scripts.upload_downloaded_videos next.")
+                return True
             else:
                 print(
                     f"Clicked 'Download to PC' for {day}, but the browser received no file within "
@@ -202,6 +254,8 @@ def main() -> None:
                     f"(expect files under your user profile, several hours) - check your user profile folder for a '{day}' folder; "
                     f"if nothing appears, run with NVR_HEADLESS=false and watch what the page does after the click."
                 )
+                # The plugin downloads only while this page is open: do not close the browser yet.
+                return wait_for_plugin_download(day)
         finally:
             browser.close()
 

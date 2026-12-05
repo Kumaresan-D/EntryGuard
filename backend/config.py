@@ -213,6 +213,15 @@ if _NVR_ZONE_RAW:
     _zone_coords = [float(v) for v in _NVR_ZONE_RAW.split(",")]
     NVR_ZONE = tuple(zip(_zone_coords[0::2], _zone_coords[1::2]))
 
+# The NVR saves "Download to PC" files through its browser plugin, which only keeps going while the
+# page stays open, so nvr_download.py keeps the browser open until the files stop growing (or this
+# many minutes pass). The worker is busy for that long, so keep it as short as a day's download needs.
+NVR_DOWNLOAD_MAX_WAIT_MINUTES = int(os.environ.get("NVR_DOWNLOAD_MAX_WAIT_MINUTES", "240"))
+# A finished download = no .part file and no size change for this many seconds.
+NVR_DOWNLOAD_IDLE_SECONDS = int(os.environ.get("NVR_DOWNLOAD_IDLE_SECONDS", "180"))
+# After a completed download, collect and process the videos this soon (seconds).
+NVR_COLLECT_AFTER_DOWNLOAD_SECONDS = int(os.environ.get("NVR_COLLECT_AFTER_DOWNLOAD_SECONDS", "60"))
+
 # How long after POST /nvr/download triggers the download to wait before
 # automatically collecting and uploading whatever the NVR saved locally (see
 # backend/worker/nvr_tasks.py). A fixed guess, not an actual "download
