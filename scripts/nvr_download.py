@@ -120,6 +120,10 @@ def set_search_date_range(page: Page, day: str) -> None:
         field.press("Control+A")
         field.type(value, delay=30)
         field.press("Enter")
+        # The picker has its own OK/Confirm button; the date is only committed when it is pressed.
+        confirm = page.locator(".layui-laydate .laydate-btns-confirm")
+        if confirm.count() and confirm.first.is_visible():
+            confirm.first.click(force=True)
         page.keyboard.press("Escape")
         # The picker popup stays open and covers the next field (it blocked the end-date click
         # with "<th>Tu</th> intercepts pointer events"), so remove it before moving on.
@@ -127,6 +131,10 @@ def set_search_date_range(page: Page, day: str) -> None:
     page.wait_for_timeout(500)
     # Close any date-picker popup so it cannot cover the Search button.
     page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
+    shown = {m: page.input_value(f"input[dp-model='{m}']") for m in times}
+    print(f"Search dates set to: {shown}")
+    if any(day not in v for v in shown.values()):
+        print(f"WARNING: a date field does not show {day} - the search may be for the wrong day.")
 
 def search(page: Page) -> None:
     page.click("button.search-btn")
