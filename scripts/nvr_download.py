@@ -105,69 +105,51 @@ def select_channel(page: Page, label_substring: str) -> None:
 
 
 def set_search_date_range(page: Page, day: str) -> None:
-    """Sets both the start and end date fields to the same day (a single
-    full day's search window). See the module docstring's caveat about this
-    being a best-effort approach against a 3rd-party date-picker widget."""
-    # NVR_START_TIME / NVR_END_TIME ("HH:MM:SS") narrow the window within the day.
-    times = {
-        "oSearchTime.startTime": os.environ.get("NVR_START_TIME", "").strip(),
-        "oSearchTime.endTime": os.environ.get("NVR_END_TIME", "").strip(),
-    }
-    for dp_model in ("oSearchTime.startTime", "oSearchTime.endTime"):
-        value = f"{day} {times[dp_model]}" if times[dp_model] else day
-        page.eval_on_selector(
-            f"input[dp-model='{dp_model}']",
-            """(el, value) => {
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                setter.call(el, value);
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                el.dispatchEvent(new Event('blur', { bubbles: true }));
-            }""",
-            value,
-        )
-        # The widget's own model only updates on real keyboard input, so type it too.
-        field = page.locator(f"input[dp-model='{dp_model}']")
-        field.click(force=True)
-        field.press("Control+A")
-        field.type(value, delay=30)
-        field.press("Enter")
-        # Do NOT press the picker's OK/Confirm button: it commits the picker's own highlighted
-        # day (today), overwriting the typed date - that downloaded the wrong day.
-        page.keyboard.press("Escape")
-        # The picker popup stays open and covers the next field (it blocked the end-date click
-        # with "<th>Tu</th> intercepts pointer events"), so remove it before moving on.
-        page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
-    page.wait_for_timeout(500)
-    # Close any date-picker popup so it cannot cover the Search button.
-    page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
-    shown = {m: page.input_value(f"input[dp-model='{m}']") for m in times}
-    print(f"Search dates set to: {shown}")
-    if any(day not in v for v in shown.values()):
-        # Put the wanted date back (no clicks, so the picker cannot change it) and check again.
-        for m in times:
-            page.eval_on_selector(
-                f"input[dp-model='{m}']",
-                """(el, value) => {
-                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                    setter.call(el, value);
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                }""",
-                f"{day} {times[m]}" if times[m] else day,
-            )
-        shown = {m: page.input_value(f"input[dp-model='{m}']") for m in times}
-        print(f"Search dates after correction: {shown}")
-        if any(day not in v for v in shown.values()):
-            # Never download a different day's footage than the one the check-ins were synced for.
-            raise RuntimeError(f"The NVR date fields show {shown}, not {day}; aborting instead of downloading the wrong day.")
+    """Sets both date fields to `day` by picking it in the calendar popup.
 
-def search(page: Page) -> None:
+    Typing a date into the field changes only what the box shows - the page keeps searching
+    today (verified against the NVR: fields showing 2026-12-03 still returned 2026-12-05
+    recordings). The date only counts once the day is clicked in the calendar and OK pressed.
+    The time of day keeps the picker's default (00:00:00 start, 23:59:59 end = the whole day).
+    """
+    year, month, dom = (int(v) for v in day.split("-"))
+    for dp_model in ("oSearchTime.startTime", "oSearchTime.endTime"):
+        selector = f"input[dp-model='{dp_model}']"
+        page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
+        page.locator(selector).click()
+        popup = page.locator(".layui-laydate").last
+        popup.wait_for(state="visible", timeout=10000)
+        # Page to the right month (the popup opens on the field's current month).
+        for _ in range(36):
+            shown = popup.locator(".laydate-set-ym span[lay-type='month']").first.get_attribute("lay-ym")
+            shown_year, shown_month = (int(v) for v in shown.split("-"))
+            if (shown_year, shown_month) == (year, month):
+                break
+            popup.locator(".laydate-prev-m" if (shown_year, shown_month) > (year, month) else ".laydate-next-m").click()
+            page.wait_for_timeout(150)
+        # Cells are labelled without zero padding: lay-ymd="2026-12-3".
+        popup.locator(f"td[lay-ymd='{year}-{month}-{dom}']").click()
+        popup.locator(".laydate-btns-confirm").click()
+        page.wait_for_timeout(300)
+    page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
+    shown = {m: page.input_value(f"input[dp-model='{m}']") for m in ("oSearchTime.startTime", "oSearchTime.endTime")}
+    print(f"Search dates set to: {shown}")
+    if any(not v.startswith(day) for v in shown.values()):
+        # Never download a different day's footage than the one the check-ins were synced for.
+        raise RuntimeError(f"The NVR date fields show {shown}, not {day}; aborting instead of downloading the wrong day.")
+    if os.environ.get("NVR_START_TIME") or os.environ.get("NVR_END_TIME"):
+        print("NOTE: NVR_START_TIME / NVR_END_TIME are not applied - the calendar keeps the whole day (00:00:00-23:59:59).")
+
+
+def search(page: Page, day: str | None = None) -> None:
     page.click("button.search-btn")
     page.wait_for_selector(".table-body .table-row")
     rows = page.locator(".table-body .table-row:visible")
-    for i in range(min(2, rows.count())):
-        print(f"Result row {i + 1}: {' '.join(rows.nth(i).inner_text().split())}")
+    texts = [" ".join(rows.nth(i).inner_text().split()) for i in range(rows.count())]
+    for i, text in enumerate(texts[:3]):
+        print(f"Result row {i + 1}: {text}")
+    if day and texts and not any(day in text for text in texts):
+        raise RuntimeError(f"None of the {len(texts)} search results is from {day}; aborting instead of downloading the wrong day.")
 
 
 def select_top_rows(page: Page, count: int) -> None:
@@ -249,7 +231,7 @@ def main() -> bool:
             download_page.on("dialog", lambda dialog: dialog.accept())
             select_channel(download_page, NVR_CHANNEL_LABEL)
             set_search_date_range(download_page, day)
-            search(download_page)
+            search(download_page, day)
             select_top_rows(download_page, NVR_ROWS_TO_DOWNLOAD)
             start_download(download_page)
             download_page.wait_for_timeout(DOWNLOAD_START_WAIT_SECONDS * 1000)
