@@ -9,7 +9,7 @@ broker) rather than the trigger task sleeping.
 
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from backend.celery_app import celery_app
 from backend.config import (
@@ -88,6 +88,9 @@ def collect_and_upload_task(self, target_date: str | None = None):
     target_date = target_date or _yesterday()
     # Pull again right before judging: swipes made after the download started (late punches) are included.
     sync_checkins_for_date(target_date)
+    # The last segment of a day usually runs past midnight (e.g. until 00:22), so the next day's
+    # first swipes belong to it too, and the first segment starts the night before (synced earlier).
+    sync_checkins_for_date((datetime.strptime(target_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d"))
     folder, skipped = stage_nvr_downloads(target_date, VIDEO_EXTENSIONS)
 
     videos = sorted(p for p in folder.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS)
