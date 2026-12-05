@@ -15,6 +15,7 @@ from backend.celery_app import celery_app
 from backend.config import (
     DEFAULT_CONFIDENCE_THRESHOLD,
     DEFAULT_EVENT_GAP_SECONDS,
+    NVR_COLLECT_AFTER_DOWNLOAD_SECONDS,
     NVR_UPLOAD_DELAY_SECONDS,
     NVR_UPLOAD_LOG_FILENAME,
     NVR_ZONE,
@@ -56,15 +57,17 @@ def run_nvr_download_task(self):
     sync_checkins_for_date(target_date)
 
     try:
-        download_main()
+        finished = download_main()
     except SystemExit as exc:
         # nvr_download.py raises SystemExit for CLI-style "missing config"
         # errors; re-raise as a normal exception so Celery's task-failure
         # handling (not the interpreter's exit machinery) takes over.
         raise RuntimeError(str(exc)) from exc
 
-    logger.info("NVR download triggered; upload of %s scheduled in %ss", target_date, NVR_UPLOAD_DELAY_SECONDS)
-    collect_and_upload_task.apply_async(args=[target_date], countdown=NVR_UPLOAD_DELAY_SECONDS)
+    # Finished downloads are collected right away; otherwise fall back to the fixed delay.
+    delay = NVR_COLLECT_AFTER_DOWNLOAD_SECONDS if finished else NVR_UPLOAD_DELAY_SECONDS
+    logger.info("NVR download %s; collection of %s scheduled in %ss", "finished" if finished else "not confirmed", target_date, delay)
+    collect_and_upload_task.apply_async(args=[target_date], countdown=delay)
 
 
 @celery_app.task(name="collect_and_upload_task", bind=True)
