@@ -215,7 +215,7 @@ def wait_for_plugin_download(day: str) -> bool:
         for folder in folders:
             if folder.is_dir():
                 for path in folder.iterdir():
-                    if path.is_file() and path.suffix.lower() not in (".json",):
+                    if path.is_file() and path.suffix.lower() != ".json" and path.name != STATE_FILENAME:
                         files[str(path)] = path.stat().st_size
         return files
 
@@ -292,5 +292,24 @@ def main() -> bool:
             browser.close()
 
 
+STATE_FILENAME = ".download_state"
+
+
+def _write_state(day: str, state: str) -> None:
+    """Tells the worker's watcher task how the browser run ended (running / finished / incomplete / error)."""
+    try:
+        folder = nvr_videos_folder_for(day)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / STATE_FILENAME).write_text(state)
+    except OSError:
+        pass
+
+
 if __name__ == "__main__":
-    main()
+    _day = target_date()
+    _write_state(_day, "running")
+    _state = "error"
+    try:
+        _state = "finished" if main() else "incomplete"
+    finally:
+        _write_state(_day, _state)

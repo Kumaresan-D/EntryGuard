@@ -224,6 +224,8 @@ NVR_DOWNLOAD_MAX_WAIT_MINUTES = int(os.environ.get("NVR_DOWNLOAD_MAX_WAIT_MINUTE
 NVR_DOWNLOAD_IDLE_SECONDS = int(os.environ.get("NVR_DOWNLOAD_IDLE_SECONDS", "180"))
 # After a completed download, collect and process the videos this soon (seconds).
 NVR_COLLECT_AFTER_DOWNLOAD_SECONDS = int(os.environ.get("NVR_COLLECT_AFTER_DOWNLOAD_SECONDS", "60"))
+# While the NVR is still saving, look for newly finished videos this often and process each one.
+NVR_WATCH_INTERVAL_SECONDS = int(os.environ.get("NVR_WATCH_INTERVAL_SECONDS", "60"))
 
 # How long after POST /nvr/download triggers the download to wait before
 # automatically collecting and uploading whatever the NVR saved locally (see
