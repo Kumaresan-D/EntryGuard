@@ -9,7 +9,7 @@ broker) rather than the trigger task sleeping.
 
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from backend.celery_app import celery_app
 from backend.config import (
