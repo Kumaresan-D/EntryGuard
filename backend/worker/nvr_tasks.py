@@ -9,23 +9,31 @@ broker) rather than the trigger task sleeping.
 
 import json
 import logging
+import os
+import subprocess
+import sys
+import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from backend.celery_app import celery_app
 from backend.config import (
     DEFAULT_CONFIDENCE_THRESHOLD,
     DEFAULT_EVENT_GAP_SECONDS,
-    NVR_COLLECT_AFTER_DOWNLOAD_SECONDS,
-    NVR_UPLOAD_DELAY_SECONDS,
+    NVR_DOWNLOAD_MAX_WAIT_MINUTES,
     NVR_UPLOAD_LOG_FILENAME,
+    NVR_WATCH_INTERVAL_SECONDS,
     NVR_ZONE,
 )
 from backend.core.video_time import parse_video_start
 from backend.services.attendance_service import sync_checkins_for_date
-from backend.storage import stage_nvr_downloads
+from backend.storage import nvr_videos_folder_for, stage_nvr_downloads
 from backend.worker.tasks import process_video_task
 
 logger = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DOWNLOAD_STATE_FILENAME = ".download_state"  # written by scripts/nvr_download.py
 
 # .dav/.264 are common proprietary NVR export containers; core/video_processor.py's
 # cv2.VideoCapture generally cannot open them directly - a resulting job
@@ -40,8 +48,8 @@ def _yesterday() -> str:
 
 @celery_app.task(name="run_nvr_download_task", bind=True)
 def run_nvr_download_task(self):
-    """Runs scripts/nvr_download.py's browser automation, then schedules
-    collect_and_upload_task to run NVR_UPLOAD_DELAY_SECONDS later.
+    """Starts scripts/nvr_download.py's browser automation in its own process, then hands over to
+    watch_and_process_task, which processes each video as soon as it is saved.
 
     Computes the target date once, here, and passes it through explicitly to
     collect_and_upload_task rather than having that task recompute "yesterday"
@@ -49,25 +57,82 @@ def run_nvr_download_task(self):
     late at night could have its collection step run past midnight and land
     on the wrong day's folder.
     """
-    from scripts.nvr_download import main as download_main
-
     target_date = _yesterday()
     logger.info("NVR download started for %s", target_date)
     # Load that day's check-in/out records first, so they are in the database by the time the videos are judged.
     sync_checkins_for_date(target_date)
 
-    try:
-        finished = download_main()
-    except SystemExit as exc:
-        # nvr_download.py raises SystemExit for CLI-style "missing config"
-        # errors; re-raise as a normal exception so Celery's task-failure
-        # handling (not the interpreter's exit machinery) takes over.
-        raise RuntimeError(str(exc)) from exc
+    # The browser must stay open while the NVR plugin saves files (hours), so it runs in its own
+    # process: this worker stays free to process each video as soon as it has been saved.
+    folder = nvr_videos_folder_for(target_date)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / DOWNLOAD_STATE_FILENAME).unlink(missing_ok=True)
+    env = {**os.environ, "NVR_TARGET_DATE": target_date}
+    subprocess.Popen([sys.executable, "-m", "scripts.nvr_download"], cwd=str(REPO_ROOT), env=env)
 
-    # Finished downloads are collected right away; otherwise fall back to the fixed delay.
-    delay = NVR_COLLECT_AFTER_DOWNLOAD_SECONDS if finished else NVR_UPLOAD_DELAY_SECONDS
-    logger.info("NVR download %s; collection of %s scheduled in %ss", "finished" if finished else "not confirmed", target_date, delay)
-    collect_and_upload_task.apply_async(args=[target_date], countdown=delay)
+    watch_and_process_task.apply_async(args=[target_date, time.time()], countdown=NVR_WATCH_INTERVAL_SECONDS)
+    logger.info("NVR download of %s running; watching for finished videos every %ss", target_date, NVR_WATCH_INTERVAL_SECONDS)
+
+
+def _finished_videos(folder: Path, state: dict[str, int], download_over: bool) -> list[Path]:
+    """Videos in folder that are completely saved: not .part and the same size as at the previous
+    check (or everything, once the download has ended). state maps file name -> size seen last time."""
+    done = []
+    for path in sorted(folder.iterdir()):
+        if path.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        size = path.stat().st_size
+        if download_over or (size > 0 and state.get(path.name) == size):
+            done.append(path)
+        state[path.name] = size
+    return done
+
+
+@celery_app.task(name="watch_and_process_task", bind=True)
+def watch_and_process_task(self, target_date: str, started_at: float, seen: dict | None = None, log: dict | None = None):
+    """Runs every NVR_WATCH_INTERVAL_SECONDS while the NVR is saving target_date's videos: every video
+    that is completely saved (and not yet queued) gets its own process_video_task right away, so
+    detection starts with the first finished file instead of waiting for the whole day. Re-schedules
+    itself until the download process has ended (one last pass then) or the maximum wait is over."""
+    if not NVR_ZONE:
+        raise RuntimeError("NVR_ZONE must be set in .env before videos can be processed.")
+
+    folder, _ = stage_nvr_downloads(target_date, VIDEO_EXTENSIONS)
+    seen = seen or {}
+    log_path = folder / NVR_UPLOAD_LOG_FILENAME
+    if log is None:
+        log = json.loads(log_path.read_text()) if log_path.is_file() else {}
+
+    state_file = folder / DOWNLOAD_STATE_FILENAME
+    download_state = state_file.read_text().strip() if state_file.is_file() else "running"
+    download_over = download_state != "running"
+    timed_out = time.time() - started_at > (NVR_DOWNLOAD_MAX_WAIT_MINUTES + 30) * 60
+
+    new = [p for p in _finished_videos(folder, seen, download_over or timed_out) if p.name not in log]
+    for video_path in new:
+        start = parse_video_start(video_path.name)
+        log[video_path.name] = process_video_task.apply_async(
+            args=[
+                str(video_path),
+                NVR_ZONE,
+                DEFAULT_CONFIDENCE_THRESHOLD,
+                DEFAULT_EVENT_GAP_SECONDS,
+                start.isoformat() if start else None,
+            ]
+        ).id
+    if new:
+        log_path.write_text(json.dumps(log, indent=2))
+    logger.info("NVR watch %s: queued %d new video(s), %d total (download: %s)", target_date, len(new), len(log), download_state)
+
+    if download_over or timed_out:
+        # Last segment runs past midnight: pull the next day's check-ins too, then stop watching.
+        sync_checkins_for_date(target_date)
+        sync_checkins_for_date((datetime.strptime(target_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d"))
+        logger.info("NVR watch %s finished: %d video(s) queued", target_date, len(log))
+        return {"folder": str(folder), "job_ids": list(log.values()), "download": download_state}
+
+    watch_and_process_task.apply_async(args=[target_date, started_at, seen, log], countdown=NVR_WATCH_INTERVAL_SECONDS)
+    return {"queued_now": len(new), "total": len(log)}
 
 
 @celery_app.task(name="collect_and_upload_task", bind=True)
