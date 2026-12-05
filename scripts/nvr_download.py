@@ -26,6 +26,7 @@ into the corresponding function below.
 """
 
 import os
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -34,6 +35,7 @@ from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sy
 
 from backend.config import (
     NVR_CHANNEL_LABEL,
+    NVR_DOWNLOAD_FULL_DAY,
     NVR_DOWNLOAD_IDLE_SECONDS,
     NVR_DOWNLOAD_MAX_WAIT_MINUTES,
     NVR_DOWNLOAD_SOURCE_DIR,
@@ -152,17 +154,48 @@ def search(page: Page, day: str | None = None) -> None:
         raise RuntimeError(f"None of the {len(texts)} search results is from {day}; aborting instead of downloading the wrong day.")
 
 
-def select_top_rows(page: Page, count: int) -> None:
-    """Only selects rows that are actually visible: this table keeps a fixed
-    number of row "slots" in the DOM regardless of how many results a search
-    returns, and any unused slots stay hidden (not removed) - so counting
-    all .checkbox elements overcounts when a search returns few results."""
+def select_top_rows(page: Page, count: int, day: str | None = None) -> None:
+    """Ticks the rows to download. With NVR_DOWNLOAD_FULL_DAY every visible row is ticked: the search
+    for `day` (00:00:00-23:59:59) already returns exactly the segments that overlap that day, so
+    ticking them all covers the 24 hours (the first/last segment may start/end a few minutes outside it).
+
+    Only visible rows count: this table keeps a fixed number of row "slots" in the DOM regardless of
+    how many results a search returns, and unused slots stay hidden (not removed)."""
     checkboxes = page.locator(".table-body .table-row .checkbox:visible")
     available = checkboxes.count()
-    if available < count:
-        print(f"Only {available} row(s) available (wanted {count}) - selecting all of them.")
-    for i in range(min(count, available)):
+    wanted = available if NVR_DOWNLOAD_FULL_DAY else count
+    if available < wanted:
+        print(f"Only {available} row(s) available (wanted {wanted}) - selecting all of them.")
+    total_slots = page.locator(".table-body .table-row").count()
+    if NVR_DOWNLOAD_FULL_DAY and available >= total_slots:
+        print(f"WARNING: all {total_slots} table slots are used - the NVR may have more segments than it shows.")
+    for i in range(min(wanted, available)):
         checkboxes.nth(i).check(force=True)
+    print(f"Selected {min(wanted, available)} of {available} segment(s).")
+    if day:
+        _print_coverage(page, day, min(wanted, available))
+
+
+def _print_coverage(page: Page, day: str, selected: int) -> None:
+    """Prints the time span the ticked segments cover and warns about gaps or a short day."""
+    from datetime import datetime, timedelta
+
+    rows = page.locator(".table-body .table-row:visible")
+    spans = []
+    for i in range(min(selected, rows.count())):
+        found = re.findall(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", rows.nth(i).inner_text())
+        if len(found) >= 2:
+            spans.append(tuple(datetime.strptime(f, "%Y-%m-%d %H:%M:%S") for f in found[:2]))
+    if not spans:
+        return
+    start, end = spans[0][0], spans[-1][1]
+    print(f"Selected segments cover {start} -> {end}")
+    day_start = datetime.strptime(day, "%Y-%m-%d")
+    if start > day_start or end < day_start + timedelta(days=1):
+        print(f"WARNING: the selection does not cover all of {day} (00:00 -> 24:00).")
+    for (_, previous_end), (next_start, _) in zip(spans, spans[1:]):
+        if next_start - previous_end > timedelta(seconds=5):
+            print(f"WARNING: gap in recordings between {previous_end} and {next_start}.")
 
 
 def start_download(page: Page) -> None:
@@ -232,7 +265,7 @@ def main() -> bool:
             select_channel(download_page, NVR_CHANNEL_LABEL)
             set_search_date_range(download_page, day)
             search(download_page, day)
-            select_top_rows(download_page, NVR_ROWS_TO_DOWNLOAD)
+            select_top_rows(download_page, NVR_ROWS_TO_DOWNLOAD, day)
             start_download(download_page)
             download_page.wait_for_timeout(DOWNLOAD_START_WAIT_SECONDS * 1000)
 

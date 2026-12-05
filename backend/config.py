@@ -191,6 +191,9 @@ NVR_USERNAME = os.environ.get("NVR_USERNAME")
 NVR_PASSWORD = os.environ.get("NVR_PASSWORD")
 NVR_CHANNEL_LABEL = os.environ.get("NVR_CHANNEL_LABEL", "North West")
 NVR_ROWS_TO_DOWNLOAD = int(os.environ.get("NVR_ROWS_TO_DOWNLOAD", "3"))
+# Download EVERY recording that overlaps the target day (a whole 24 h: ~16 segments of ~1 GB). Turn off
+# (NVR_DOWNLOAD_FULL_DAY=false) to download only the first NVR_ROWS_TO_DOWNLOAD segments instead.
+NVR_DOWNLOAD_FULL_DAY = os.environ.get("NVR_DOWNLOAD_FULL_DAY", "true").strip().lower() != "false"
 
 # Headless by default (needed for an unattended Task Scheduler run - see
 # scripts/setup_scheduled_tasks.ps1); set NVR_HEADLESS=false in .env to watch
@@ -216,7 +219,7 @@ if _NVR_ZONE_RAW:
 # The NVR saves "Download to PC" files through its browser plugin, which only keeps going while the
 # page stays open, so nvr_download.py keeps the browser open until the files stop growing (or this
 # many minutes pass). The worker is busy for that long, so keep it as short as a day's download needs.
-NVR_DOWNLOAD_MAX_WAIT_MINUTES = int(os.environ.get("NVR_DOWNLOAD_MAX_WAIT_MINUTES", "240"))
+NVR_DOWNLOAD_MAX_WAIT_MINUTES = int(os.environ.get("NVR_DOWNLOAD_MAX_WAIT_MINUTES", "480"))
 # A finished download = no .part file and no size change for this many seconds.
 NVR_DOWNLOAD_IDLE_SECONDS = int(os.environ.get("NVR_DOWNLOAD_IDLE_SECONDS", "180"))
 # After a completed download, collect and process the videos this soon (seconds).
