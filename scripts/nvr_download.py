@@ -118,7 +118,9 @@ def set_search_date_range(page: Page, day: str) -> None:
     for dp_model in ("oSearchTime.startTime", "oSearchTime.endTime"):
         selector = f"input[dp-model='{dp_model}']"
         page.evaluate("document.querySelectorAll('.layui-laydate').forEach(e => e.remove())")
-        page.locator(selector).click()
+        # Dispatch the click from JS: the popup (re)opened by the click can overlay the input, which
+        # makes Playwright's actionability check retry until timeout ("<th> intercepts pointer events").
+        page.locator(selector).evaluate("el => { el.focus(); el.click(); }")
         popup = page.locator(".layui-laydate").last
         popup.wait_for(state="visible", timeout=10000)
         # Page to the right month (the popup opens on the field's current month).
